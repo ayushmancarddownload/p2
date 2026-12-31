@@ -2,7 +2,7 @@ name: Clean JSON
 on:
   push:
     branches: [main]
-    paths: ["posters/**/links.txt", "posters/keep.txt", "scripts/clean_json.py"]
+    paths: ["posters/**/links.txt", "posters/keep.txt", "posters/block.txt", "scripts/clean_json.py"]
   workflow_dispatch:
 permissions:
   contents: write
@@ -17,7 +17,12 @@ jobs:
         with:
           python-version: "3.12"
       - run: sudo apt-get update && sudo apt-get install -y tesseract-ocr tesseract-ocr-hin
-      - run: pip install pillow requests
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: clip-vit-base-patch32
+      - run: pip install pillow requests "transformers<5"
+      - run: pip install torch --index-url https://download.pytorch.org/whl/cpu
       - run: python scripts/clean_json.py
       - name: Save result
         run: |

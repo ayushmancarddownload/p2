@@ -1,5 +1,5 @@
 """posters/<category>/links.txt ko jod kar, duplicate hata kar posters/clean-data.json banata hai."""
-import base64, io, json, os, re, subprocess, sys
+import base64, io, json, os, re, subprocess, sys, threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import urljoin
@@ -35,6 +35,37 @@ def count_words(img):
         return n
     except Exception as e:
         print("OCR nahi chala:", e)
+        return None
+
+# ---- CLIP: photo dekh kar pehchaan ----
+CLIP_MIN = 0.5                                 # quote poster hone ka kam se kam score
+BLOCK = SRC / "block.txt"                      # yahan ke link hamesha hatenge
+QUOTE = ["a poster with a quote written on it",
+         "a greeting card with a Hindi message",
+         "a devotional poster with text"]
+OTHER = ["a photograph of a person without any text",
+         "an advertisement for a product or shop",
+         "a screenshot of a phone app",
+         "a wallpaper or scenery without any text"]
+_clip, _lock = None, threading.Lock()
+
+def load_clip():
+    global _clip
+    from transformers import CLIPModel, CLIPProcessor
+    name = "openai/clip-vit-base-patch32"
+    _clip = (CLIPModel.from_pretrained(name).eval(), CLIPProcessor.from_pretrained(name))
+
+def clip_score(img):
+    """0 se 1: photo quote poster jaisi kitni hai."""
+    try:
+        import torch
+        model, proc = _clip
+        with _lock, torch.no_grad():
+            x = proc(text=QUOTE + OTHER, images=img.convert("RGB"), return_tensors="pt", padding=True)
+            prob = model(**x).logits_per_image.softmax(1)[0]
+        return round(float(prob[:len(QUOTE)].sum()), 3)
+    except Exception as e:
+        print("CLIP nahi chala:", e)
         return None
 
 VIDEO = (".mp4", ".webm", ".mov", ".m3u8")
@@ -88,7 +119,7 @@ def fingerprint(url):
         for y in range(16):
             for x in range(16):
                 bits = (bits << 1) | (px[y * 17 + x] > px[y * 17 + x + 1])
-        return [format(bits, "x"), area, count_words(img)]
+        return [format(bits, "x"), area, count_words(img), clip_score(img)]
     except Exception:
         return None
 
@@ -107,9 +138,14 @@ def main():
     items = best_sizes(items)
 
     cache = json.loads(CACHE.read_text()) if CACHE.exists() else {}
-    todo = list({u for _, u in items if len(cache.get(u, [])) < 3})
+    todo = list({u for _, u in items if len(cache.get(u, [])) < 4})
+    if todo:
+        load_clip()  # model na aaye to yahin ruk jayega
+    print(f"{len(todo)} nayi photos jaanchni hain", flush=True)
     with ThreadPoolExecutor(4) as pool:
-        for url, fp in zip(todo, pool.map(fingerprint, todo)):
+        for n, (url, fp) in enumerate(zip(todo, pool.map(fingerprint, todo)), 1):
+            if n % 100 == 0:
+                print(f"{n}/{len(todo)} ho gayi", flush=True)
             if fp:
                 cache[url] = fp
 
@@ -135,21 +171,36 @@ def main():
         else:
             kept.append([cat, item, (h, area)])
 
-    keep = set()
-    if KEEP.exists():
-        keep = {l.strip() for l in KEEP.read_text(encoding="utf-8-sig").splitlines() if l.strip()}
-    out, junk = {}, []
+    def listed(path):
+        if not path.exists():
+            return set()
+        return {l.strip() for l in path.read_text(encoding="utf-8-sig").splitlines() if l.strip()}
+
+    keep, block = listed(KEEP), listed(BLOCK)
+    out, junk, doubt = {}, [], []
     for cat, item, _ in kept:
         fp = cache.get(item, [])
         words = fp[2] if len(fp) > 2 else None
-        if cat not in SKIP_OCR and item not in keep and words is not None and words < MIN_WORDS:
+        score = fp[3] if len(fp) > 3 else None
+        if item in block:
             junk.append((cat, item))
-        else:
-            out.setdefault(cat, []).append(item)
-    REVIEW.write_text(f"# Hatayi gayi photos: {len(junk)}\n\nKoi photo sahi ho to uska link posters/keep.txt me daal do.\n\n"
-                      + "".join(f'### {c}\n<img src="{u}" width="160">\n\n```\n{u}\n```\n\n' for c, u in junk if not u.startswith("data:")),
+            continue
+        if cat not in SKIP_OCR and item not in keep and words is not None and score is not None:
+            no_text, not_poster = words < MIN_WORDS, score < CLIP_MIN
+            if no_text and not_poster:
+                junk.append((cat, item))
+                continue
+            if no_text or not_poster:
+                doubt.append((cat, item))  # site par rahegi, aap dekh lo
+        out.setdefault(cat, []).append(item)
+
+    def block_md(rows):
+        return "".join(f'### {c}\n<img src="{u}" width="160">\n\n```\n{u}\n```\n\n' for c, u in rows if not u.startswith("data:"))
+
+    REVIEW.write_text(f"# Hatayi gayi photos: {len(junk)}\n\nSahi photo ka link posters/keep.txt me daalo.\n\n" + block_md(junk)
+                      + f"# Shak wali (site par hain): {len(doubt)}\n\nFaaltu photo ka link posters/block.txt me daalo.\n\n" + block_md(doubt),
                       encoding="utf-8")
-    print(f"Bina likhawat wali hatayi: {len(junk)}")
+    print(f"Hatayi: {len(junk)}, shak wali: {len(doubt)}")
     OUT.write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
     CACHE.write_text(json.dumps({u: cache[u] for u in seen_urls if u in cache}))
     print(f"Kul {len(items)}, hataye {removed}, bache {len(kept)}, jaanch nahi ho payi {unread}")
