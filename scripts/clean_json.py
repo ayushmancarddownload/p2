@@ -1,4 +1,4 @@
-"""posters/image-data.json se duplicate photos hata kar posters/clean-data.json banata hai."""
+"""posters/<category>/links.txt ko jod kar, duplicate hata kar posters/clean-data.json banata hai."""
 import base64, io, json, sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -6,7 +6,7 @@ from urllib.parse import urljoin
 import requests
 from PIL import Image
 
-SRC = Path("posters/image-data.json")
+SRC = Path("posters")
 OUT = Path("posters/clean-data.json")
 CACHE = Path("posters/.hash-cache.json")
 LIMIT = 6  # 256 me se itne bit tak ka fark = same photo (badhaoge to zyada hatega)
@@ -29,7 +29,7 @@ def fingerprint(url):
                 r.raise_for_status()
                 raw = r.content
             else:
-                raw = (SRC.parent / url.lstrip("/")).read_bytes()
+                raw = (SRC / url.lstrip("/")).read_bytes()
         img = Image.open(io.BytesIO(raw))
         area = img.width * img.height
         px = img.convert("L").resize((17, 16), Image.LANCZOS).tobytes()
@@ -42,11 +42,14 @@ def fingerprint(url):
         return None
 
 def main():
-    data = json.loads(SRC.read_text(encoding="utf-8"))  # galat JSON ho to yahin ruk jayega
-    if isinstance(data, list):
-        items = [(None, i) for i in data]
-    else:
-        items = [(c, i) for c, lst in data.items() if isinstance(lst, list) for i in lst]
+    items = []
+    for f in sorted(SRC.glob("*/links.txt")):
+        for line in f.read_text(encoding="utf-8-sig").splitlines():
+            line = line.strip()
+            if line and not line.startswith("#"):
+                items.append((f.parent.name, line))
+    if not items:
+        sys.exit("Koi link nahi mila, clean-data.json waisi hi rahegi")
 
     cache = json.loads(CACHE.read_text()) if CACHE.exists() else {}
     todo = list({url_of(i) for _, i in items} - set(cache))
@@ -77,12 +80,9 @@ def main():
         else:
             kept.append([cat, item, (h, area)])
 
-    if isinstance(data, list):
-        out = [k[1] for k in kept]
-    else:
-        out = {}
-        for cat, item, _ in kept:
-            out.setdefault(cat, []).append(item)
+    out = {}
+    for cat, item, _ in kept:
+        out.setdefault(cat, []).append(item)
     OUT.write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
     CACHE.write_text(json.dumps({u: cache[u] for u in seen_urls if u in cache}))
     print(f"Kul {len(items)}, hataye {removed}, bache {len(kept)}, jaanch nahi ho payi {unread}")
