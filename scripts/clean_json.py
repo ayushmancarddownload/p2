@@ -38,7 +38,7 @@ def count_words(img):
         return None
 
 # ---- CLIP: photo dekh kar pehchaan ----
-CLIP_MIN = 0.5                                 # quote poster hone ka kam se kam score
+CLIP_MIN = 0.8                                 # quote poster hone ka kam se kam score
 BLOCK = SRC / "block.txt"                      # yahan ke link hamesha hatenge
 QUOTE = ["a poster with a quote written on it",
          "a greeting card with a Hindi message",
@@ -46,7 +46,10 @@ QUOTE = ["a poster with a quote written on it",
 OTHER = ["a photograph of a person without any text",
          "an advertisement for a product or shop",
          "a screenshot of a phone app",
-         "a wallpaper or scenery without any text"]
+         "a wallpaper or scenery without any text",
+         "a screenshot from a video of a person singing or dancing",
+         "a selfie or casual photo of a woman or man"]
+VER = 2                                        # filter badlo to number badhao, sab photos dobara jaanchi jayengi
 _clip, _lock = None, threading.Lock()
 
 def load_clip():
@@ -119,7 +122,7 @@ def fingerprint(url):
         for y in range(16):
             for x in range(16):
                 bits = (bits << 1) | (px[y * 17 + x] > px[y * 17 + x + 1])
-        return [format(bits, "x"), area, count_words(img), clip_score(img)]
+        return [format(bits, "x"), area, count_words(img), clip_score(img), VER]
     except Exception:
         return None
 
@@ -138,7 +141,7 @@ def main():
     items = best_sizes(items)
 
     cache = json.loads(CACHE.read_text()) if CACHE.exists() else {}
-    todo = list({u for _, u in items if len(cache.get(u, [])) < 4})
+    todo = list({u for _, u in items if len(cache.get(u, [])) < 5 or cache[u][4] != VER})
     if todo:
         load_clip()  # model na aaye to yahin ruk jayega
     print(f"{len(todo)} nayi photos jaanchni hain", flush=True)
@@ -187,11 +190,9 @@ def main():
             continue
         if cat not in SKIP_OCR and item not in keep and words is not None and score is not None:
             no_text, not_poster = words < MIN_WORDS, score < CLIP_MIN
-            if no_text and not_poster:
+            if no_text or not_poster:      # ek bhi test fail to hatao
                 junk.append((cat, item))
                 continue
-            if no_text or not_poster:
-                doubt.append((cat, item))  # site par rahegi, aap dekh lo
         out.setdefault(cat, []).append(item)
 
     def block_md(rows):
